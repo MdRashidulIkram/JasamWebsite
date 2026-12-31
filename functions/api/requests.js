@@ -25,10 +25,11 @@ async function sendZeptoMail(env, { to, subject, htmlbody, textbody, replyTo }) 
     return false;
   }
 
+  const rawToken = String(env.ZEPTOMAIL_TOKEN).replace(/^Zoho-enczapikey\s+/i, '').trim();
   const response = await fetch('https://cpaas.zohocloud.ca/v1.1/email', {
     method: 'POST',
     headers: {
-      'Authorization': `Zoho-enczapikey ${env.ZEPTOMAIL_TOKEN}`,
+      'Authorization': `Zoho-enczapikey ${rawToken}`,
       'Content-Type': 'application/json',
       'Accept': 'application/json'
     },

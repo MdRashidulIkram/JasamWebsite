@@ -43,7 +43,7 @@ async function sendQuoteEmail(env, requestRow, quote) {
   const rows = [
     ['Product price', `$${fmt(quote.product_price_usd)}`], ['U.S. sales tax', `$${fmt(quote.sales_tax_usd)}`],
     ['U.S. domestic shipping', `$${fmt(quote.domestic_shipping_usd)}`], ['International shipping', `$${fmt(quote.international_shipping_usd)}`],
-    ['USD subtotal', `$${fmt(quote.usd_subtotal)}`], ['Exchange rate', `৳${fmt(quote.exchange_rate)} per USD`],
+    ['USD subtotal', `$${fmt(quote.usd_subtotal)}`], ['Exchange rate', `৳${fmt(quote.exchange_rate)} per USD${quote.exchange_rate_source ? ` (${quote.exchange_rate_source}${quote.exchange_rate_date ? `, ${quote.exchange_rate_date}` : ''})` : ''}`],
     [estimateNote, `৳${fmt(quote.customs_bdt)}`], ['Jasam service fee', `$${fmt(quote.service_fee_usd)} (৳${fmt(quote.service_fee_bdt)})`]
   ];
   const htmlRows = rows.map(([a,b]) => `<tr><td style="padding:9px;border-bottom:1px solid #eee">${esc(a)}</td><td style="padding:9px;border-bottom:1px solid #eee;text-align:right"><strong>${esc(b)}</strong></td></tr>`).join('');
@@ -79,19 +79,22 @@ export async function onRequestPost({ request, env }) {
     const fx = number(body.exchangeRate,'Exchange rate',{min:0.000001,max:1000000});
     const customs = number(body.customsBdt,'Customs/duties');
     const fee = number(body.serviceFeeUsd ?? 10,'Service fee',{min:0,max:100000});
+    const fxSource = String(body.exchangeRateSource || 'Manual entry').trim().slice(0,120) || 'Manual entry';
+    const fxDate = String(body.exchangeRateDate || '').trim();
+    if (fxDate && !/^\d{4}-\d{2}-\d{2}$/.test(fxDate)) throw new Error('Exchange-rate date is invalid.');
     const validity = String(body.validityDate || '').trim();
     const parsedValidity = new Date(`${validity}T00:00:00Z`);
     if (!/^\d{4}-\d{2}-\d{2}$/.test(validity) || Number.isNaN(parsedValidity.getTime()) || parsedValidity.toISOString().slice(0,10) !== validity) return json({error:'Enter a valid quote expiry date.'},400);
     const subtotal = product + tax + domestic + international;
     const feeBdt = Math.round(fee * fx * 100) / 100;
     const total = Math.round((subtotal * fx + customs + feeBdt) * 100) / 100;
-    const quote = { product_price_usd:product, sales_tax_usd:tax, domestic_shipping_usd:domestic, international_shipping_usd:international, exchange_rate:fx, customs_bdt:customs, customs_is_estimate:String(body.customsIsEstimate) === 'false' ? 0 : 1, service_fee_usd:fee, usd_subtotal:Math.round(subtotal*100)/100, service_fee_bdt:feeBdt, total_bdt:total, validity_date:validity };
+    const quote = { product_price_usd:product, sales_tax_usd:tax, domestic_shipping_usd:domestic, international_shipping_usd:international, exchange_rate:fx, exchange_rate_source:fxSource, exchange_rate_date:fxDate || null, customs_bdt:customs, customs_is_estimate:String(body.customsIsEstimate) === 'false' ? 0 : 1, service_fee_usd:fee, usd_subtotal:Math.round(subtotal*100)/100, service_fee_bdt:feeBdt, total_bdt:total, validity_date:validity };
     const existing = await env.DB.prepare('SELECT id, status, sent_at FROM quotes WHERE request_id = ?').bind(requestId).first();
     const quoteId = existing?.id || crypto.randomUUID();
     if (action === 'send' && existing?.status === 'sent') return json({error:'This quote has already been sent. Edit and save a revised quote before sending again.'},409);
-    await env.DB.prepare(`INSERT INTO quotes (id,request_id,product_price_usd,sales_tax_usd,domestic_shipping_usd,international_shipping_usd,exchange_rate,customs_bdt,customs_is_estimate,service_fee_usd,usd_subtotal,service_fee_bdt,total_bdt,validity_date,status)
-      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'draft') ON CONFLICT(request_id) DO UPDATE SET product_price_usd=excluded.product_price_usd,sales_tax_usd=excluded.sales_tax_usd,domestic_shipping_usd=excluded.domestic_shipping_usd,international_shipping_usd=excluded.international_shipping_usd,exchange_rate=excluded.exchange_rate,customs_bdt=excluded.customs_bdt,customs_is_estimate=excluded.customs_is_estimate,service_fee_usd=excluded.service_fee_usd,usd_subtotal=excluded.usd_subtotal,service_fee_bdt=excluded.service_fee_bdt,total_bdt=excluded.total_bdt,validity_date=excluded.validity_date,status='draft',sent_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`)
-      .bind(quoteId,requestId,quote.product_price_usd,quote.sales_tax_usd,quote.domestic_shipping_usd,quote.international_shipping_usd,quote.exchange_rate,quote.customs_bdt,quote.customs_is_estimate,quote.service_fee_usd,quote.usd_subtotal,quote.service_fee_bdt,quote.total_bdt,quote.validity_date).run();
+    await env.DB.prepare(`INSERT INTO quotes (id,request_id,product_price_usd,sales_tax_usd,domestic_shipping_usd,international_shipping_usd,exchange_rate,exchange_rate_source,exchange_rate_date,customs_bdt,customs_is_estimate,service_fee_usd,usd_subtotal,service_fee_bdt,total_bdt,validity_date,status)
+      VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'draft') ON CONFLICT(request_id) DO UPDATE SET product_price_usd=excluded.product_price_usd,sales_tax_usd=excluded.sales_tax_usd,domestic_shipping_usd=excluded.domestic_shipping_usd,international_shipping_usd=excluded.international_shipping_usd,exchange_rate=excluded.exchange_rate,exchange_rate_source=excluded.exchange_rate_source,exchange_rate_date=excluded.exchange_rate_date,customs_bdt=excluded.customs_bdt,customs_is_estimate=excluded.customs_is_estimate,service_fee_usd=excluded.service_fee_usd,usd_subtotal=excluded.usd_subtotal,service_fee_bdt=excluded.service_fee_bdt,total_bdt=excluded.total_bdt,validity_date=excluded.validity_date,status='draft',sent_at=NULL,updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now')`)
+      .bind(quoteId,requestId,quote.product_price_usd,quote.sales_tax_usd,quote.domestic_shipping_usd,quote.international_shipping_usd,quote.exchange_rate,quote.exchange_rate_source,quote.exchange_rate_date,quote.customs_bdt,quote.customs_is_estimate,quote.service_fee_usd,quote.usd_subtotal,quote.service_fee_bdt,quote.total_bdt,quote.validity_date).run();
     if (action === 'save') return json({ok:true,status:'draft',quote:{...quote,id:quoteId}});
     await sendQuoteEmail(env,requestRow,quote);
     await env.DB.prepare("UPDATE quotes SET status='sent', sent_at=strftime('%Y-%m-%dT%H:%M:%fZ','now'), updated_at=strftime('%Y-%m-%dT%H:%M:%fZ','now') WHERE request_id=?").bind(requestId).run();
@@ -99,7 +102,7 @@ export async function onRequestPost({ request, env }) {
     return json({ok:true,status:'sent',totalBdt:total});
   } catch (error) {
     const message = error.message || 'Could not save or send quotation.';
-    const inputError = / is required\.| must be a number between /.test(message);
+    const inputError = / is required\.| must be a number between |Exchange-rate date is invalid|Enter a valid quote expiry date/.test(message);
     return json({error:message}, inputError ? 400 : 500);
   }
 }

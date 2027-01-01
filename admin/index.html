@@ -837,6 +837,16 @@
         if (e.key === "Enter") load();
       });
       load();
+
+      // Automatically refresh the dashboard every 20 seconds
+      setInterval(() => {
+        if (
+          document.visibilityState === "visible" &&
+          quoteModal.style.display !== "flex"
+        ) {
+          load();
+        }
+      }, 20000);
     </script>
   </body>
 </html>

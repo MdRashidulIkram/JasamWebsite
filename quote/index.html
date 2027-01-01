@@ -252,7 +252,11 @@
         ];
         const state =
           q.status === "accepted"
-            ? '<div class="message">You accepted this quotation. Jasam will contact you to confirm availability, final logistics, and payment instructions.</div>'
+            ? `<div class="message">
+              Your quotation has been accepted and an order record has been created.
+              <br><strong>Order number:</strong> ${esc(q.orderNumber || "Pending confirmation")}
+              <br>Jasam will contact you regarding payment and next steps.
+            </div>`
             : q.status === "declined"
               ? '<div class="message">You declined this quotation. Thank you for letting us know.</div>'
               : q.expired
@@ -262,7 +266,17 @@
                 : "";
         const actions =
           q.status === "sent" && !q.expired
-            ? `<div class="notice">Accepting this quotation records your decision only. It does not place an order or collect payment. Jasam will confirm product availability, shipping arrangements, and payment instructions before purchasing.</div><div class="actions"><button class="accept" id="accept">Accept quotation</button><button class="decline" id="decline">Decline quotation</button></div><div id="response" aria-live="polite"></div>`
+            ? `<div class="notice">
+                  Accepting this quotation creates an order record and reserves your accepted
+                  quotation details. It does not collect payment or mean that Jasam has
+                  purchased the product. Jasam will contact you with payment instructions
+                  and confirm the next steps.
+                </div>
+                <div class="actions">
+                  <button class="accept" id="accept">Accept quotation</button>
+                  <button class="decline" id="decline">Decline quotation</button>
+                </div>
+                <div id="response" aria-live="polite"></div>`
             : "";
         content.innerHTML = `<h1>Your quotation is ready</h1><p class="muted">Hello ${esc(q.customerName)}, please review the details below.</p><div class="ref">Reference: ${esc(q.reference)}</div>${product}<table class="table"><tbody>${rows.map(([a, b]) => `<tr><td>${esc(a)}</td><td>${esc(b)}</td></tr>`).join("")}<tr class="total"><td>Total payable estimate</td><td>৳${money(q.totalBdt)}</td></tr></tbody></table><p class="fx">Exchange-rate source: ${esc(q.exchangeRateSource || "Manual entry")}${q.exchangeRateDate ? " · Observation date: " + esc(q.exchangeRateDate) : ""}</p><p class="validity">Quotation valid through: <strong>${esc(q.validityDate)}</strong></p>${q.customsIsEstimate ? '<div class="notice">Customs and duties are estimates and may change following assessment by Bangladesh Customs or the carrier.</div>' : ""}${state}${actions}`;
         if (q.status === "sent" && !q.expired) {
@@ -297,7 +311,7 @@
             throw new Error(d.error || "Could not record your response.");
           box.textContent =
             decision === "accepted"
-              ? "Thank you. Your acceptance has been recorded. Jasam will contact you with the next steps."
+              ? `Thank you. Your order has been created. Order number: ${d.orderNumber}. Jasam will contact you with the next steps.`
               : "Your decision has been recorded. Thank you for considering Jasam.";
           buttons.forEach((b) => b.remove());
         } catch (e) {

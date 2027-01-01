@@ -137,16 +137,33 @@ function publicQuote (row) {
     sentAt: row.sent_at,
     respondedAt: row.responded_at,
     responseNote: row.response_note,
+    orderNumber: row.order_number || null,
     expired:
       row.validity_date < dhakaToday() &&
       !['accepted', 'declined'].includes(row.status)
   }
 }
+
 async function loadByToken (env, token) {
   const tokenHash = await hashToken(token)
+
   return env.DB.prepare(
-    `SELECT q.*, r.reference, r.customer_name, r.customer_email, r.product_url, r.quantity, r.retailer
-    FROM quotes q JOIN product_requests r ON r.id=q.request_id WHERE q.public_token_hash=? LIMIT 1`
+    `SELECT
+      q.*,
+      r.reference,
+      r.customer_name,
+      r.customer_email,
+      r.phone,
+      r.delivery_city,
+      r.product_url,
+      r.quantity,
+      r.retailer,
+      o.order_number
+    FROM quotes q
+    JOIN product_requests r ON r.id = q.request_id
+    LEFT JOIN orders o ON o.quote_id = q.id
+    WHERE q.public_token_hash = ?
+    LIMIT 1`
   )
     .bind(tokenHash)
     .first()
@@ -174,36 +191,51 @@ export async function onRequestGet ({ request, env }) {
   }
 }
 export async function onRequestPost ({ request, env }) {
-  if (!env.DB) return json({ error: 'Quotation service is unavailable.' }, 503)
+  if (!env.DB) {
+    return json({ error: 'Quotation service is unavailable.' }, 503)
+  }
+
   let body
+
   try {
     body = await request.json()
   } catch {
     return json({ error: 'Invalid request.' }, 400)
   }
+
   const token = cleanToken(body.token)
   const decision = String(body.decision || '').toLowerCase()
   const note = String(body.note || '')
     .trim()
     .slice(0, 500)
-  if (!token || !['accepted', 'declined'].includes(decision))
+
+  if (!token || !['accepted', 'declined'].includes(decision)) {
     return json(
       { error: 'A valid quotation link and decision are required.' },
       400
     )
+  }
+
   try {
     const row = await loadByToken(env, token)
-    if (!row)
+
+    if (!row) {
       return json(
         { error: 'This quotation link is invalid or has expired.' },
         404
       )
-    if (row.status !== 'sent')
+    }
+
+    if (row.status !== 'sent') {
       return json(
         { error: `This quotation has already been ${row.status}.` },
         409
       )
-    if (row.validity_date < dhakaToday())
+    }
+
+    const today = dhakaToday()
+
+    if (row.validity_date < today) {
       return json(
         {
           error:
@@ -211,16 +243,32 @@ export async function onRequestPost ({ request, env }) {
         },
         410
       )
+    }
+
     const now = new Date().toISOString()
     const tokenHash = await hashToken(token)
-    const results = await env.DB.batch([
+
+    const statements = [
       env.DB.prepare(
-        `UPDATE quotes SET status=?, responded_at=?, response_note=?, updated_at=?
-        WHERE public_token_hash=? AND status='sent' AND validity_date>=?`
-      ).bind(decision, now, note || null, now, tokenHash, dhakaToday()),
+        `UPDATE quotes
+        SET status = ?, responded_at = ?, response_note = ?, updated_at = ?
+        WHERE public_token_hash = ?
+        AND status = 'sent'
+        AND validity_date >= ?`
+      ).bind(decision, now, note || null, now, tokenHash, today),
+
       env.DB.prepare(
-        `UPDATE product_requests SET status=?, updated_at=? WHERE id=? AND EXISTS
-        (SELECT 1 FROM quotes WHERE request_id=? AND public_token_hash=? AND status=? AND responded_at=?)`
+        `UPDATE product_requests
+        SET status = ?, updated_at = ?
+        WHERE id = ?
+        AND EXISTS (
+          SELECT 1
+          FROM quotes
+          WHERE request_id = ?
+          AND public_token_hash = ?
+          AND status = ?
+          AND responded_at = ?
+        )`
       ).bind(
         decision,
         now,
@@ -230,8 +278,92 @@ export async function onRequestPost ({ request, env }) {
         decision,
         now
       )
-    ])
-    if (!results?.[0]?.meta?.changes)
+    ]
+
+    let orderNumber = null
+
+    if (decision === 'accepted') {
+      const orderId = crypto.randomUUID()
+      const datePart = now.slice(0, 10).replace(/-/g, '')
+      const randomPart = crypto
+        .randomUUID()
+        .replace(/-/g, '')
+        .slice(0, 8)
+        .toUpperCase()
+
+      orderNumber = `JG-ORD-${datePart}-${randomPart}`
+
+      statements.push(
+        env.DB.prepare(
+          `INSERT OR IGNORE INTO orders (
+            id,
+            order_number,
+            request_id,
+            quote_id,
+            request_reference,
+            customer_name,
+            customer_email,
+            customer_phone,
+            delivery_city,
+            product_url,
+            retailer,
+            quantity,
+            product_price_usd,
+            sales_tax_usd,
+            domestic_shipping_usd,
+            international_shipping_usd,
+            exchange_rate,
+            exchange_rate_source,
+            exchange_rate_date,
+            customs_bdt,
+            customs_is_estimate,
+            service_fee_usd,
+            service_fee_bdt,
+            usd_subtotal,
+            total_bdt,
+            accepted_at
+          )
+          SELECT
+            ?,
+            ?,
+            r.id,
+            q.id,
+            r.reference,
+            r.customer_name,
+            r.customer_email,
+            r.phone,
+            r.delivery_city,
+            r.product_url,
+            r.retailer,
+            r.quantity,
+            q.product_price_usd,
+            q.sales_tax_usd,
+            q.domestic_shipping_usd,
+            q.international_shipping_usd,
+            q.exchange_rate,
+            q.exchange_rate_source,
+            q.exchange_rate_date,
+            q.customs_bdt,
+            q.customs_is_estimate,
+            q.service_fee_usd,
+            q.service_fee_bdt,
+            q.usd_subtotal,
+            q.total_bdt,
+            ?
+          FROM quotes q
+          JOIN product_requests r ON r.id = q.request_id
+          WHERE q.id = ?
+          AND q.public_token_hash = ?
+          AND q.status = 'accepted'
+          AND q.responded_at = ?
+          AND r.status = 'accepted'`
+        ).bind(orderId, orderNumber, now, row.id, tokenHash, now)
+      )
+    }
+
+    const results = await env.DB.batch(statements)
+
+    if (!results?.[0]?.meta?.changes) {
       return json(
         {
           error:
@@ -239,12 +371,37 @@ export async function onRequestPost ({ request, env }) {
         },
         409
       )
+    }
+
+    if (decision === 'accepted') {
+      const order = await env.DB.prepare(
+        'SELECT order_number FROM orders WHERE quote_id = ? LIMIT 1'
+      )
+        .bind(row.id)
+        .first()
+
+      if (!order) {
+        throw new Error(
+          'The quotation was accepted, but the order record could not be verified.'
+        )
+      }
+
+      orderNumber = order.order_number
+    }
+
     await sendResponseEmails(env, row, decision, note).catch(error =>
       console.error('Response email notification failed:', error)
     )
-    return json({ ok: true, status: decision, respondedAt: now })
+
+    return json({
+      ok: true,
+      status: decision,
+      respondedAt: now,
+      orderNumber
+    })
   } catch (error) {
     console.error('Public quote response failed:', error)
+
     return json(
       {
         error:

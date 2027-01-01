@@ -41,7 +41,7 @@ function esc (value) {
       ])
   )
 }
-async function sendResponseEmails (env, row, decision, note) {
+async function sendResponseEmails (env, row, decision, note, orderNumber = null) {
   if (!env.ZEPTOMAIL_TOKEN || !env.ZEPTOMAIL_FROM) return
   const rawToken = String(env.ZEPTOMAIL_TOKEN)
     .replace(/^Zoho-enczapikey\s+/i, '')
@@ -54,6 +54,13 @@ async function sendResponseEmails (env, row, decision, note) {
   const safeName = esc(row.customer_name),
     safeRef = esc(row.reference),
     safeNote = esc(note || 'No additional note provided.')
+  const safeOrderNumber = orderNumber ? esc(orderNumber) : ''
+  const orderHtml = orderNumber
+    ? `<p><strong>Order number:</strong> ${safeOrderNumber}</p><p>An order record has been created. This is not a payment receipt and does not mean the product has been purchased.</p>`
+    : ''
+  const orderText = orderNumber
+    ? `\nOrder number: ${orderNumber}\nAn order record has been created. This is not a payment receipt and does not mean the product has been purchased.`
+    : ''
   const tasks = []
   tasks.push(
     fetch('https://cpaas.zohocloud.ca/v1.1/email', {
@@ -74,8 +81,8 @@ async function sendResponseEmails (env, row, decision, note) {
             }
           : {}),
         subject: `Your Jasam quotation response was recorded – ${row.reference}`,
-        htmlbody: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#20242b;line-height:1.6"><h2>We recorded your response</h2><p>Hello ${safeName},</p><p>Your decision to <strong>${decision}</strong> the quotation ${safeRef} has been recorded.</p><p>This is not an order confirmation or payment receipt. Jasam will contact you with any next steps.</p><p>Regards,<br><strong>Jasam Global Trading</strong></p></div>`,
-        textbody: `Hello ${row.customer_name},\n\nYour decision to ${decision} quotation ${row.reference} has been recorded. This is not an order confirmation or payment receipt. Jasam will contact you with any next steps.\n\nJasam Global Trading`
+        htmlbody: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#20242b;line-height:1.6"><h2>We recorded your response</h2><p>Hello ${safeName},</p><p>Your decision to <strong>${decision}</strong> the quotation ${safeRef} has been recorded.</p>${orderHtml}<p>Jasam will contact you with any next steps.</p><p>Regards,<br><strong>Jasam Global Trading</strong></p></div>`,
+        textbody: `Hello ${row.customer_name},\n\nYour decision to ${decision} quotation ${row.reference} has been recorded.${orderText}\n\nJasam will contact you with any next steps.\n\nJasam Global Trading`
       })
     })
   )
@@ -94,12 +101,12 @@ async function sendResponseEmails (env, row, decision, note) {
           subject,
           htmlbody: `<div style="font-family:Arial,sans-serif;max-width:600px;margin:auto;color:#20242b;line-height:1.6"><h2>Customer quotation response</h2><p><strong>Reference:</strong> ${safeRef}<br><strong>Customer:</strong> ${safeName}<br><strong>Email:</strong> ${esc(
             row.customer_email
-          )}<br><strong>Decision:</strong> ${decision}<br><strong>Quoted total:</strong> ৳${fmt}</p><p><strong>Customer note:</strong><br>${safeNote}</p><p>Open the Jasam admin dashboard to review the request.</p></div>`,
+          )}<br><strong>Decision:</strong> ${decision}<br><strong>Quoted total:</strong> ৳${fmt}${orderNumber ? `<br><strong>Order number:</strong> ${safeOrderNumber}` : ''}</p><p><strong>Customer note:</strong><br>${safeNote}</p><p>Open the Jasam admin dashboard to review the request.</p></div>`,
           textbody: `Customer quotation response\nReference: ${
             row.reference
           }\nCustomer: ${row.customer_name} (${
             row.customer_email
-          })\nDecision: ${decision}\nQuoted total: BDT ${fmt}\nCustomer note: ${
+          })\nDecision: ${decision}\nQuoted total: BDT ${fmt}${orderNumber ? `\nOrder number: ${orderNumber}` : ''}\nCustomer note: ${
             note || 'No additional note provided.'
           }`
         })
@@ -389,7 +396,7 @@ export async function onRequestPost ({ request, env }) {
       orderNumber = order.order_number
     }
 
-    await sendResponseEmails(env, row, decision, note).catch(error =>
+    await sendResponseEmails(env, row, decision, note, orderNumber).catch(error =>
       console.error('Response email notification failed:', error)
     )
 
